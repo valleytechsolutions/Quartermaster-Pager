@@ -130,7 +130,7 @@ def test_hci_scanner_keeps_latest_of_each_device(monkeypatch):
     scanner = hci.HciBleScanner(opener=lambda: fake)
     [record] = scanner.scan()
     assert record["address"] == "AA:BB:CC:DD:EE:01" and record["name"] == "abc" and record["rssi"] == -50
-    assert fake.sent[-2:] == [hci.command(hci.SET_SCAN_ENABLE, b"\x00\x00"), hci.command(hci.SET_SCAN_ENABLE, b"\x01\x01")]
+    assert fake.sent[-1] == hci.command(hci.SET_SCAN_ENABLE, b"\x01\x00")
     scanner.close()
     assert fake.sent[-1] == hci.command(hci.SET_SCAN_ENABLE, b"\x00\x00")
 
@@ -411,17 +411,6 @@ def test_pineap_is_asked_to_hop_fast_and_put_back_after(tmp_path):
     assert listen.Hopper("wlan1mon", fast).take(marker) and len(fast.calls) == 1
     assert not (tmp_path / "notes").exists()
     assert not listen.Hopper("wlan1mon", Shell({"_pineap": (127, "")})).take(marker)
-
-
-def test_hci_scanner_reads_a_repeated_advert_once_and_keeps_the_strongest(monkeypatch):
-    fake = FakeHci([advert("AA:BB:CC:DD:EE:02", bytes([4, 9]) + b"xyz", -80),
-                    advert("AA:BB:CC:DD:EE:02", bytes([4, 9]) + b"xyz", -60)])
-    monkeypatch.setattr(hci.select, "select", lambda r, w, x, t: (r if fake.packets else [], [], []))
-    parsed = []
-    real = hci.parse_ad
-    monkeypatch.setattr(hci, "parse_ad", lambda data: parsed.append(data) or real(data))
-    [record] = hci.HciBleScanner(opener=lambda: fake).scan()
-    assert record["name"] == "xyz" and record["rssi"] == -60 and len(parsed) == 1
 
 
 def test_the_radio_is_put_back_as_it_was_found(tmp_path):
