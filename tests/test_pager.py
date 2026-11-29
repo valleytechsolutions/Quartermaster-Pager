@@ -129,7 +129,7 @@ def test_hci_scanner_keeps_latest_of_each_device(monkeypatch):
     scanner = hci.HciBleScanner(opener=lambda: fake)
     [record] = scanner.scan()
     assert record["address"] == "AA:BB:CC:DD:EE:01" and record["name"] == "abc" and record["rssi"] == -50
-    assert fake.sent[-1] == hci.command(hci.SET_SCAN_ENABLE, b"\x01\x00")
+    assert fake.sent[-2:] == [hci.command(hci.SET_SCAN_ENABLE, b"\x00\x00"), hci.command(hci.SET_SCAN_ENABLE, b"\x01\x01")]
     scanner.close()
     assert fake.sent[-1] == hci.command(hci.SET_SCAN_ENABLE, b"\x00\x00")
 
@@ -217,15 +217,19 @@ def test_screen_bytes_are_little_endian_rgb565_without_numpy():
     assert data == struct.pack("<2H", *expected)
 
 
-def test_kernel_filter_keeps_management_and_flock_data_frames_only():
+def test_kernel_filter_keeps_what_the_frame_reader_uses_only():
     from qmpager import listen
     code = listen.program()
     radiotap = bytes((0, 0, 8, 0, 0, 0, 0, 0))
 
-    def frame(fc, addr1, addr2):
-        return radiotap + bytes((fc, 0, 0, 0)) + bytes.fromhex(addr1) + bytes.fromhex(addr2) + bytes(8)
-    assert listen.run(code, frame(0x80, "ffffffffffff", "112233445566"))
-    assert listen.run(code, frame(0x40, "ffffffffffff", "112233445566"))
+    def frame(fc, addr1, addr2, addr3="000000000000"):
+        return radiotap + bytes((fc, 0, 0, 0)) + bytes.fromhex(addr1 + addr2 + addr3) + bytes(2)
+    for kept in (0x80, 0x50, 0xC0, 0xA0):
+        assert listen.run(code, frame(kept, "ffffffffffff", "112233445566"))
+    assert not listen.run(code, frame(0x40, "ffffffffffff", "112233445566"))
+    assert not listen.run(code, frame(0xD0, "112233445566", "aabbccddeeff"))
+    assert listen.run(code, frame(0x40, "ffffffffffff", "70c94e000001"))
+    assert listen.run(code, frame(0xB0, "112233445566", "aabbccddeeff", "70c94e000001"))
     assert not listen.run(code, frame(0x08, "112233445566", "aabbccddeeff"))
     assert listen.run(code, frame(0x08, "112233445566", "70c94e000001"))
     assert listen.run(code, frame(0x88, "b83532000001", "aabbccddeeff"))
@@ -391,3 +395,14 @@ def test_quartermaster_hops_only_when_pineap_does_not():
     assert hopping.needed({"frames_per_s": 0.0, "channels": {}})
     assert listen.Hopper("wlan1mon", Shell({"pidof": (1, "")})).needed(None)
     assert listen.Hopper("wlan1mon", Shell({"pidof": (0, "1"), "uci": (0, "0\n")})).needed(None)
+
+
+def test_hci_scanner_reads_a_repeated_advert_once_and_keeps_the_strongest(monkeypatch):
+    fake = FakeHci([advert("AA:BB:CC:DD:EE:02", bytes([4, 9]) + b"xyz", -80),
+                    advert("AA:BB:CC:DD:EE:02", bytes([4, 9]) + b"xyz", -60)])
+    monkeypatch.setattr(hci.select, "select", lambda r, w, x, t: (r if fake.packets else [], [], []))
+    parsed = []
+    real = hci.parse_ad
+    monkeypatch.setattr(hci, "parse_ad", lambda data: parsed.append(data) or real(data))
+    [record] = hci.HciBleScanner(opener=lambda: fake).scan()
+    assert record["name"] == "xyz" and record["rssi"] == -60 and len(parsed) == 1
