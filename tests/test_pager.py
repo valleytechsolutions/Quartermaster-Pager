@@ -1,3 +1,4 @@
+import os
 import struct
 import sys
 from pathlib import Path
@@ -406,3 +407,70 @@ def test_hci_scanner_reads_a_repeated_advert_once_and_keeps_the_strongest(monkey
     monkeypatch.setattr(hci, "parse_ad", lambda data: parsed.append(data) or real(data))
     [record] = hci.HciBleScanner(opener=lambda: fake).scan()
     assert record["name"] == "xyz" and record["rssi"] == -60 and len(parsed) == 1
+
+
+def test_the_radio_is_put_back_as_it_was_found(tmp_path):
+    from qmpager import listen
+    marker = str(tmp_path / "notes")
+    listen.note("raised wlan1mon", marker)
+    listen.note("freq wlan1mon 2437", marker)
+    shell = Shell()
+    listen.restore(shell, marker)
+    assert shell.calls == [["iw", "dev", "wlan1mon", "set", "freq", "2437"], ["ip", "link", "set", "dev", "wlan1mon", "down"]]
+    assert not (tmp_path / "notes").exists()
+    listen.note("made wlan1mon", marker)
+    listen.note("raised wlan1mon", marker)
+    listen.note("freq wlan1mon 5180", marker)
+    shell = Shell()
+    listen.restore(shell, marker)
+    assert shell.calls == [["iw", "dev", "wlan1mon", "del"]]
+    shell = Shell()
+    listen.restore(shell, marker)
+    assert shell.calls == []
+
+
+def test_the_payload_puts_the_radio_back_even_after_a_crash(tmp_path):
+    import subprocess
+    script = (ROOT / "payload" / "quartermaster" / "payload.sh").read_text()
+    body = script[script.index("cleanup() {"):script.index("\n}\n", script.index("cleanup() {")) + 3]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("iw", "ip", "uci", "UI_RELEASE"):
+        (bin_dir / tool).write_text('#!/bin/sh\necho "%s $*" >> "%s"\n' % (tool, tmp_path / "calls"))
+        (bin_dir / tool).chmod(0o755)
+    notes = tmp_path / "notes"
+    notes.write_text("raised wlan1mon\nfreq wlan1mon 2412\nfreq wlan1mon 5180\n")
+    run = 'RADIO_NOTES=%s; LOCK=%s; BISCUIT_RADIO=%s; DISPLAY_SET=0\n%s\ncleanup\n' % (
+        notes, tmp_path / "lock", tmp_path / "none", body)
+    subprocess.run(["bash", "-c", run], env={"PATH": "%s:/usr/bin:/bin" % bin_dir}, check=True)
+    assert (tmp_path / "calls").read_text().splitlines() == ["iw dev wlan1mon set freq 2412",
+                                                            "ip link set dev wlan1mon down"]
+    assert not notes.exists()
+
+
+def test_only_the_changed_rows_are_written_to_the_screen(tmp_path):
+    from PIL import Image
+    from qmpager import screen
+    fb = tmp_path / "fb"
+    fb.write_bytes(bytes(222 * 480 * 2))
+    d = screen.PagerDisplay.__new__(screen.PagerDisplay)
+    d.fd = os.open(str(fb), os.O_RDWR)
+    d.panel, d.portrait, d.stride, d._last, d._shown = (222, 480), True, 444, None, None
+    writes = []
+    real = os.write
+    d_write = screen.os.write
+    screen.os.write = lambda fd, data: writes.append(len(data)) or real(fd, data)
+    try:
+        img = Image.new("RGB", (480, 222), (10, 20, 30))
+        d.show(img)
+        img.paste((200, 100, 50), (100, 50, 120, 60))
+        d.show(img)
+        d.show(img)
+    finally:
+        screen.os.write = d_write
+        os.close(d.fd)
+    assert writes[0] == 222 * 480 * 2 and len(writes) == 2 and writes[1] < 30 * 444
+    assert fb.read_bytes() == d.frame(img)
+    assert screen.changed(b"abcd" * 100, b"abcd" * 100) == (400, 400)
+    start, end = screen.changed(b"a" * 1000, b"a" * 500 + b"b" + b"a" * 499)
+    assert start <= 500 < end
