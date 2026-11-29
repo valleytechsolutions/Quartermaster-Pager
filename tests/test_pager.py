@@ -339,3 +339,55 @@ def test_pager_keyboard_types_deletes_and_saves():
     assert app.screen.value == "q"
     ui.handle(Key("TAB"), app)
     assert saved == ["popped", "q"]
+
+
+class Shell:
+    def __init__(self, answers=None):
+        self.calls, self.answers = [], answers or {}
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append(list(argv))
+        code, out = self.answers.get(argv[0], (0, ""))
+        return type("Done", (), {"returncode": code, "stdout": out})()
+
+
+def test_the_monitor_radio_is_made_and_brought_up_when_missing_or_down(tmp_path):
+    from qmpager import listen
+    net, phys = tmp_path / "net", tmp_path / "phy"
+    (phys / "phy1" / "device").mkdir(parents=True)
+    (tmp_path / "drivers" / "mt7921u").mkdir(parents=True)
+    (phys / "phy1" / "device" / "driver").symlink_to(tmp_path / "drivers" / "mt7921u")
+    net.mkdir()
+    shell = Shell()
+    assert listen.wake("wlan1mon", shell, str(net), str(phys)) == ""
+    assert shell.calls[0] == ["iw", "phy", "phy1", "interface", "add", "wlan1mon", "type", "monitor"]
+    assert shell.calls[1] == ["ip", "link", "set", "dev", "wlan1mon", "up"]
+    (net / "wlan1mon").mkdir()
+    (net / "wlan1mon" / "flags").write_text("0x1003\n")
+    shell = Shell()
+    assert listen.wake("wlan1mon", shell, str(net), str(phys)) == "" and shell.calls == []
+    assert "not there" in listen.wake("wlan9mon", Shell({"iw": (1, "")}), str(net), str(tmp_path / "none"))
+
+
+def test_hopping_favours_1_6_11_and_reaches_every_channel():
+    from qmpager import listen
+    info = "\n".join(["* 2412.0 MHz [1] (20.0 dBm)", "* 2437 MHz [6] (20.0 dBm)", "* 2462 MHz [11] (20.0 dBm)",
+                      "* 2467 MHz [12] (disabled)", "* 5180 MHz [36] (23.0 dBm)", "* 5955 MHz [1] (no IR)",
+                      "* 5975 MHz [5] (no IR)", "* 2442 MHz [7] (20.0 dBm)"])
+    plan = listen.channel_plan("phy1", Shell({"iw": (0, info)}))
+    assert plan == [2412, 2437, 2462, 5180, 5975, 2442]
+    steps = listen.rounds(plan, others_each=2)
+    first, second = next(steps), next(steps)
+    assert first[:3] == second[:3] == [2412, 2437, 2462]
+    assert set(first[3:] + second[3:]) == {5180, 5975, 2442}
+    assert listen.channel_plan("", Shell()) == list(listen.FALLBACK)
+
+
+def test_quartermaster_hops_only_when_pineap_does_not():
+    from qmpager import listen
+    hopping = listen.Hopper("wlan1mon", Shell({"pidof": (0, "123"), "uci": (0, "1\n")}))
+    assert not hopping.needed({"frames_per_s": 40.0, "channels": {2412: 3, 5180: 2}})
+    assert hopping.needed({"frames_per_s": 40.0, "channels": {2437: 9}})
+    assert hopping.needed({"frames_per_s": 0.0, "channels": {}})
+    assert listen.Hopper("wlan1mon", Shell({"pidof": (1, "")})).needed(None)
+    assert listen.Hopper("wlan1mon", Shell({"pidof": (0, "1"), "uci": (0, "0\n")})).needed(None)
