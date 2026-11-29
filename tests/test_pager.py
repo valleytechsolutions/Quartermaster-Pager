@@ -525,3 +525,22 @@ def test_finish_quits_with_a_thread_left_running(tmp_path):
     done = subprocess.run([sys.executable, "-c", code], timeout=20)
     assert done.returncode == 0
     assert "exit 0 with stuck" in (tmp_path / "exit.log").read_text()
+
+
+def test_the_pager_has_no_nodes_or_deep_scan_settings_and_never_looks_for_nodes(tmp_path):
+    import subprocess
+    code = ("import qmpager.__main__ as m; m.install();"
+            "from quartermaster import config; from quartermaster.ui import app, screens;"
+            "sections = [s for s, _ in config.SECTIONS];"
+            "assert 'NODES' not in sections and 'DEEP SCAN' not in sections, sections;"
+            "keys = {i[0] for i in screens.Settings().items};"
+            "assert not keys & {'nodes', 'flash_node', 'deep_scan', 'direct_scan', 'radio_tuning', 'ble_random', "
+            "'gps_power'}, keys;"
+            "assert all(config.DEFAULTS[k] is False for k in m.PAGER_OFF);"
+            "assert 'Nodes' not in dict((i[0], i[3]) for i in config.SETTINGS)['country'];"
+            "nodes = app.NodeManager({}); nodes.start();"
+            "assert nodes._thread is None and nodes.in_use() == [] or not nodes.in_use(); nodes.stop();"
+            "print('ok')")
+    out = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT / "payload" / "quartermaster"),
+                         capture_output=True, text=True, env=dict(os.environ, QUARTERMASTER_HOME=str(tmp_path)))
+    assert out.stdout.strip() == "ok", out.stderr
