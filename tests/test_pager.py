@@ -388,14 +388,29 @@ def test_hopping_favours_1_6_11_and_reaches_every_channel():
     assert listen.channel_plan("", Shell()) == list(listen.FALLBACK)
 
 
-def test_quartermaster_hops_only_when_pineap_does_not():
+def test_pineap_is_asked_to_hop_fast_and_put_back_after(tmp_path):
+    import json
     from qmpager import listen
-    hopping = listen.Hopper("wlan1mon", Shell({"pidof": (0, "123"), "uci": (0, "1\n")}))
-    assert not hopping.needed({"frames_per_s": 40.0, "channels": {2412: 3, 5180: 2}})
-    assert hopping.needed({"frames_per_s": 40.0, "channels": {2437: 9}})
-    assert hopping.needed({"frames_per_s": 0.0, "channels": {}})
-    assert listen.Hopper("wlan1mon", Shell({"pidof": (1, "")})).needed(None)
-    assert listen.Hopper("wlan1mon", Shell({"pidof": (0, "1"), "uci": (0, "0\n")})).needed(None)
+    marker = str(tmp_path / "notes")
+    listing = json.dumps({"interfaces": [{"name": "wlan0mon", "hoprate": 0, "channel": 1},
+                                         {"name": "wlan1mon", "hoprate": 1000, "channel": 0}]})
+    shell = Shell({"_pineap": (0, listing)})
+    hopper = listen.Hopper("wlan1mon", shell)
+    assert hopper.pineap() == (1000, 0)
+    assert hopper.take(marker)
+    assert shell.calls[-1] == ["_pineap", "INTERFACE", "SET", "wlan1mon", "HOP", "fast"]
+    shell = Shell()
+    listen.restore(shell, marker)
+    assert shell.calls == [["_pineap", "INTERFACE", "SET", "wlan1mon", "HOP", "slow"]]
+    fixed = Shell({"_pineap": (0, json.dumps([{"interface": "wlan1mon", "hop_rate": "0", "channel": "11"}]))})
+    assert listen.Hopper("wlan1mon", fixed).take(marker)
+    shell = Shell()
+    listen.restore(shell, marker)
+    assert shell.calls == [["_pineap", "INTERFACE", "SET", "wlan1mon", "CHANNEL", "11"]]
+    fast = Shell({"_pineap": (0, json.dumps({"wlan1mon": {"hoprate": 200, "channel": 0}}))})
+    assert listen.Hopper("wlan1mon", fast).take(marker) and len(fast.calls) == 1
+    assert not (tmp_path / "notes").exists()
+    assert not listen.Hopper("wlan1mon", Shell({"_pineap": (127, "")})).take(marker)
 
 
 def test_hci_scanner_reads_a_repeated_advert_once_and_keeps_the_strongest(monkeypatch):
@@ -435,15 +450,16 @@ def test_the_payload_puts_the_radio_back_even_after_a_crash(tmp_path):
     body = script[script.index("step() {"):script.index("\n}\n", script.index("cleanup() {")) + 3]
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("iw", "ip", "uci", "UI_RELEASE"):
+    for tool in ("iw", "ip", "uci", "UI_RELEASE", "_pineap"):
         (bin_dir / tool).write_text('#!/bin/sh\necho "%s $*" >> "%s"\n' % (tool, tmp_path / "calls"))
         (bin_dir / tool).chmod(0o755)
     notes = tmp_path / "notes"
-    notes.write_text("raised wlan1mon\nfreq wlan1mon 2412\nfreq wlan1mon 5180\n")
+    notes.write_text("pineap wlan1mon 1000 0\nraised wlan1mon\nfreq wlan1mon 2412\nfreq wlan1mon 5180\n")
     run = 'QUARTERMASTER_HOME=%s; RADIO_NOTES=%s; LOCK=%s; BISCUIT_RADIO=%s; DISPLAY_SET=0\n%s\ncleanup\n' % (
         tmp_path, notes, tmp_path / "lock", tmp_path / "none", body)
     subprocess.run(["bash", "-c", run], env={"PATH": "%s:/usr/bin:/bin" % bin_dir}, check=True)
-    assert (tmp_path / "calls").read_text().splitlines() == ["iw dev wlan1mon set freq 2412",
+    assert (tmp_path / "calls").read_text().splitlines() == ["_pineap INTERFACE SET wlan1mon HOP slow",
+                                                            "iw dev wlan1mon set freq 2412",
                                                             "ip link set dev wlan1mon down"]
     assert not notes.exists()
 
@@ -488,3 +504,20 @@ def test_the_pager_wardrives_wifi_only_from_its_own_radio(monkeypatch):
     out = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT / "payload" / "quartermaster"),
                          capture_output=True, text=True)
     assert out.stdout.strip() == "ok", out.stderr
+
+
+def test_closing_puts_back_what_the_pager_had_on_its_screen(tmp_path):
+    from PIL import Image
+    from qmpager import screen
+    fb = tmp_path / "fb"
+    before = bytes(range(256)) * (222 * 480 * 2 // 256) + bytes(222 * 480 * 2 % 256)
+    fb.write_bytes(before)
+    d = screen.PagerDisplay.__new__(screen.PagerDisplay)
+    d.fd = os.open(str(fb), os.O_RDWR)
+    d.panel, d.portrait, d.stride, d._last, d._shown = (222, 480), True, 444, None, None
+    d.map = type("Map", (), {"close": lambda self: None})()
+    d.found = d.snapshot()
+    d.show(Image.new("RGB", (480, 222), (200, 10, 10)))
+    assert fb.read_bytes() != before
+    d.close()
+    assert fb.read_bytes() == before
