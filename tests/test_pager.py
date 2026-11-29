@@ -510,3 +510,18 @@ def test_closing_puts_back_what_the_pager_had_on_its_screen(tmp_path):
     assert fb.read_bytes() != before
     d.close()
     assert fb.read_bytes() == before
+
+
+def test_finish_quits_with_a_thread_left_running(tmp_path):
+    import subprocess, sys, textwrap
+    code = textwrap.dedent("""
+        import threading, time, sys
+        sys.path.insert(0, %r)
+        from qmpager import __main__ as m
+        m.EXIT_LOG = %r
+        threading.Thread(target=time.sleep, args=(60,), name="stuck").start()
+        m.finish(0)
+    """) % (str(ROOT / "payload" / "quartermaster"), str(tmp_path / "exit.log"))
+    done = subprocess.run([sys.executable, "-c", code], timeout=20)
+    assert done.returncode == 0
+    assert "exit 0 with stuck" in (tmp_path / "exit.log").read_text()
