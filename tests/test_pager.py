@@ -432,7 +432,7 @@ def test_the_radio_is_put_back_as_it_was_found(tmp_path):
 def test_the_payload_puts_the_radio_back_even_after_a_crash(tmp_path):
     import subprocess
     script = (ROOT / "payload" / "quartermaster" / "payload.sh").read_text()
-    body = script[script.index("cleanup() {"):script.index("\n}\n", script.index("cleanup() {")) + 3]
+    body = script[script.index("step() {"):script.index("\n}\n", script.index("cleanup() {")) + 3]
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for tool in ("iw", "ip", "uci", "UI_RELEASE"):
@@ -440,8 +440,8 @@ def test_the_payload_puts_the_radio_back_even_after_a_crash(tmp_path):
         (bin_dir / tool).chmod(0o755)
     notes = tmp_path / "notes"
     notes.write_text("raised wlan1mon\nfreq wlan1mon 2412\nfreq wlan1mon 5180\n")
-    run = 'RADIO_NOTES=%s; LOCK=%s; BISCUIT_RADIO=%s; DISPLAY_SET=0\n%s\ncleanup\n' % (
-        notes, tmp_path / "lock", tmp_path / "none", body)
+    run = 'QUARTERMASTER_HOME=%s; RADIO_NOTES=%s; LOCK=%s; BISCUIT_RADIO=%s; DISPLAY_SET=0\n%s\ncleanup\n' % (
+        tmp_path, notes, tmp_path / "lock", tmp_path / "none", body)
     subprocess.run(["bash", "-c", run], env={"PATH": "%s:/usr/bin:/bin" % bin_dir}, check=True)
     assert (tmp_path / "calls").read_text().splitlines() == ["iw dev wlan1mon set freq 2412",
                                                             "ip link set dev wlan1mon down"]
