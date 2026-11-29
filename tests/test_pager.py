@@ -474,3 +474,17 @@ def test_only_the_changed_rows_are_written_to_the_screen(tmp_path):
     assert screen.changed(b"abcd" * 100, b"abcd" * 100) == (400, 400)
     start, end = screen.changed(b"a" * 1000, b"a" * 500 + b"b" + b"a" * 499)
     assert start <= 500 < end
+
+
+def test_the_pager_wardrives_wifi_only_from_its_own_radio(monkeypatch):
+    import subprocess
+    code = ("import qmpager.__main__ as m; m.install();"
+            "from qmpager import listen; listen.present = lambda *a, **k: True;"
+            "from quartermaster import config, hardware;"
+            "names = [e[0] for e in config.SETTINGS];"
+            "assert 'ble' not in names and 'live_list' not in names and config.DEFAULTS['ble'] is False;"
+            "assert hardware.wifi_adapters()[0]['interface'] == 'wlan1mon';"
+            "print('ok')")
+    out = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT / "payload" / "quartermaster"),
+                         capture_output=True, text=True)
+    assert out.stdout.strip() == "ok", out.stderr
