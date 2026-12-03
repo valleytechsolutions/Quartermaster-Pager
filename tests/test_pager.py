@@ -544,3 +544,34 @@ def test_the_pager_has_no_nodes_or_deep_scan_settings_and_never_looks_for_nodes(
     out = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT / "payload" / "quartermaster"),
                          capture_output=True, text=True, env=dict(os.environ, QUARTERMASTER_HOME=str(tmp_path)))
     assert out.stdout.strip() == "ok", out.stderr
+
+
+def test_red_hides_a_drive_alert_before_it_goes_back():
+    from quartermaster.ui import screens
+    from quartermaster.ui.keys import Key
+    from qmpager import wide
+
+    class App:
+        screen = screens.Home()
+        pressed = []
+
+        def banners(self):
+            return ("drive",)
+
+        def banner_key(self, key):
+            self.pressed.append(key.name)
+            return True
+    app, ui = App(), wide.WideUI()
+    assert ui.handle(Key("ESC"), app) is True
+    assert app.pressed == ["DELETE"]
+
+
+def test_a_drive_alert_banner_names_the_device_its_grade_and_signal():
+    from qmpager import wide
+    view = {"alert": {"label": "Flock camera", "name": "Flock-A1B2C3", "confidence": 2}, "category": "flock",
+            "fold": 2, "rssi": -71}
+    title, detail, right, color = wide.WideUI.drive_banner(view)
+    assert title == "Flock camera  x2" and "Flock-A1B2C3" in detail and right == "-71 dBm"
+    summary = wide.WideUI.drive_banner({"summary": True, "alert": {}, "category": "axon", "fold": 3,
+                                        "kinds": ["axon", "flock"]})
+    assert summary[0] == "3 new alerts" and summary[2] == ""
