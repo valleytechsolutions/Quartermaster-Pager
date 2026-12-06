@@ -575,3 +575,25 @@ def test_a_drive_alert_banner_names_the_device_its_grade_and_signal():
     summary = wide.WideUI.drive_banner({"summary": True, "alert": {}, "category": "axon", "fold": 3,
                                         "kinds": ["axon", "flock"]})
     assert summary[0] == "3 new alerts" and summary[2] == ""
+
+
+def test_the_panel_always_matches_the_last_frame_whatever_changed(tmp_path):
+    import random
+    from PIL import Image
+    from qmpager import screen
+    fb = tmp_path / "fb"
+    fb.write_bytes(bytes(222 * 480 * 2))
+    d = screen.PagerDisplay.__new__(screen.PagerDisplay)
+    d.fd = os.open(str(fb), os.O_RDWR)
+    d.panel, d.portrait, d.stride, d._last, d._shown = (222, 480), True, 444, None, None
+    rng = random.Random(7)
+    img = Image.new("RGB", (480, 222), (0, 0, 0))
+    try:
+        for _ in range(40):
+            x, y = rng.randrange(480), rng.randrange(222)
+            img.paste(tuple(rng.randrange(256) for _ in range(3)),
+                      (x, y, min(480, x + rng.randrange(1, 200)), min(222, y + rng.randrange(1, 100))))
+            d.show(img)
+            assert fb.read_bytes() == d.frame(img)
+    finally:
+        os.close(d.fd)
